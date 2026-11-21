@@ -1153,7 +1153,7 @@ class DanmakuApp:
         _abn_row.pack(anchor=tk.W, fill=tk.X, pady=(1, 1))
         tk.Checkbutton(
             _abn_row,
-            text="异常抢码模式（替换 activity_id 绕过 202101 领奖异常，领奖失败时开启）",
+            text="异常抢码模式（仅对勾选的版本替换 activity_id，绕过 202101）",
             variable=self.rush_abnormal_var,
             command=self.on_toggle_rush_abnormal,
             bg=COLORS["bg_card"], fg=COLORS["text_primary"],
@@ -1164,20 +1164,27 @@ class DanmakuApp:
         try:
             from widgets import ToolTip
             ToolTip(_abn_row,
-                    "【什么时候开】\n"
-                    "某个版本的领奖一直返回 202101「当前账号行为异常」时开启。\n\n"
+                    "【只勾选真正异常的那个版本】\n"
+                    "本功能只解决 202101「当前账号行为异常」。\n"
+                    "哪个版本一直 202101，就只勾那个版本。\n"
+                    "⚠ 绝对不要把正常版本也勾上——\n"
+                    "   健康的版本替换 activity_id 只有坏处没有好处：\n"
+                    "   1) 被换成已锁存的 act_id 会反过来触发 202101\n"
+                    "   2) 可能造成跨活动重复领取（如「关注官号」每个活动都有）\n\n"
                     "【原理】\n"
-                    "202101 是「账号 × activity_id」维度的服务端门禁。\n"
+                    "202101 是「账号 × activity_id」维度的服务端门禁，\n"
                     "业务层只按 task_id 定位任务，activity_id 仅用于过门禁。\n"
-                    "开启后改用替补 activity_id 提交，即可正常领奖。\n"
-                    "奖励仍记在原活动名下，task_id/task_name 保持真实值不变。\n\n"
-                    "【实测依据 2026-11-22】\n"
-                    "· 鸣潮3.8 act_id → 202101（被拦）\n"
-                    "· 换成鸣潮3.7 act_id → code=0 领奖成功\n"
-                    "· 官方领取记录确认奖励到账（记在鸣潮3.8 名下）\n"
-                    "· 任务未完成时换 act_id 仍是 202032，不发奖\n\n"
-                    "【注意】\n"
-                    "只对勾选的版本生效；未勾选任何版本时对所有版本生效。\n"
+                    "故对异常版本改用替补 activity_id 可绕过门禁。\n"
+                    "奖励仍记在原活动名下，task_id/task_name 保持真实值。\n\n"
+                    "【程序内置的保护 v6.7.52】\n"
+                    "· 勾了 = 替换，没勾 = 完全不替换（严格按勾选执行）\n"
+                    "· 替补 act_id 只从「健康白名单」里挑，不会反向污染\n"
+                    "· 一个版本都不勾 = 不启用\n\n"
+                    "【仍然存在的风险】\n"
+                    "· 任务未完成时换 act_id 仍是 202032，不发奖（安全）\n"
+                    "· 「关注官号」这类每个活动都有的任务，换 act_id 后\n"
+                    "  可能被判定为在别的活动重复领取\n"
+                    "· 属服务端非预期路径，B站可能随时修正\n\n"
                     "不影响登录、看播、弹幕功能。",
                     delay=200)
         except Exception:
@@ -1209,8 +1216,9 @@ class DanmakuApp:
                 activebackground=COLORS["bg_card"],
                 activeforeground=COLORS["text_primary"],
                 font=("微软雅黑", 10), anchor="w").pack(side=tk.LEFT, padx=(0, 8))
-        tk.Label(_ver_row, text="（都不勾 = 全部版本生效）", bg=COLORS["bg_card"],
-                 fg=COLORS["text_muted"], font=("微软雅黑", 9)).pack(side=tk.LEFT)
+        tk.Label(_ver_row, text="（勾哪个版本，哪个版本才启用；一个都不勾 = 不启用）",
+                 bg=COLORS["bg_card"], fg=COLORS["text_muted"],
+                 font=("微软雅黑", 9)).pack(side=tk.LEFT)
 
         # 预留空白区（未来放更多全局设置）
         # v6.7.1: 改为 6px 细线提示，节省纵向空间；后续设置项直接加在此行之后
@@ -1600,8 +1608,11 @@ class DanmakuApp:
                     _vers = _appset.rush_abnormal_versions()
                     if _vers:
                         self.log("   适用版本：%s" % "、".join(_vers))
+                        self.log("   ⚠ 只应对真正 202101 的版本开启，"
+                                 "正常版本勾选后可能被反向污染")
                     else:
-                        self.log("   适用版本：全部（未勾选具体版本）")
+                        self.log("   适用版本：（未勾选任何版本 → 暂不生效）")
+                        self.log("   ⚠ 请在上方「适用版本」里勾选需要启用的版本")
                 except Exception:
                     pass
                 self.log("   奖励仍记在原活动名下，task_id/task_name 不变")
@@ -1631,7 +1642,7 @@ class DanmakuApp:
             if vers:
                 self.log("⚙ 异常抢码模式适用版本：%s" % "、".join(vers))
             else:
-                self.log("⚙ 异常抢码模式适用版本：全部（未勾选具体版本）")
+                self.log("⚙ 未勾选任何版本 → 异常抢码模式暂不生效")
             self.log("   立即生效，无需重启")
         except Exception as e:
             try:

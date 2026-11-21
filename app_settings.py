@@ -175,12 +175,12 @@ def rush_abnormal_act_map():
 
 
 def rush_abnormal_enabled_for(version):
-    """判断指定版本是否启用异常抢码模式（v6.7.51 新增）。
+    """判断指定版本是否启用异常抢码模式（v6.7.51 新增，v6.7.52 修正）。
 
-    规则：
+    规则（v6.7.52：未勾选 = 不启用，不再「未勾选视为全部启用」）：
       · 总开关关闭      → False
       · version 为空    → False（无法判断版本，走正常逻辑）
-      · 版本列表为空    → True（总开关开着但未勾选具体版本，视为全部启用）
+      · 版本列表为空    → False（一个都没勾 = 一个都不启用）
       · 版本在列表中    → True
       · 否则            → False
     """
@@ -191,7 +191,7 @@ def rush_abnormal_enabled_for(version):
             return False
         vers = rush_abnormal_versions()
         if not vers:
-            return True
+            return False
         return str(version) in vers
     except Exception:
         return False

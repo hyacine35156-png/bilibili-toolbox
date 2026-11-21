@@ -580,18 +580,28 @@ def receive_reward(task_id, task_info, cookies_dict, csrf, session=None, act_ove
 
 # ---------- v6.7.51 异常抢码模式：替补 activity_id ----------
 
+# 2026-11-22 实测确认："健康"的 activity_id（通过这些活动领取始终正常）
+# 只有这份白名单里的 act_id 才允许作为替补。
+# ⚠ 关键教训（v6.7.51 首次发布的 bug）：
+#   曾经无条件「挑第一个非本活动的 act_id」，导致
+#   崩铁4.7(健康) 被换成 鸣潮3.8(已锁存) 的 act_id，反而触发 202101，
+#   把原本正常的活动污染成异常。替补必须是【确认健康】的，绝不能反向污染。
+_ABNORMAL_SAFE_ACT_IDS = [
+    ("原神7.2", "1ERAzwloghv3vb00"),
+]
+
+
 def _abnormal_act_candidates(exclude_act=""):
     """返回可作为替补的 activity_id 候选列表（按优先级排序）。
 
-    v6.7.51 新增。依据 2026-11-22 实测：
-      · 业务层只按 task_id 定位任务，activity_id 仅用于通过服务端门禁
-      · 用非本活动的 activity_id 提交本活动任务，可正常领奖
-    候选来源 = tasks_config.VERSION_DEFAULT_ACT_ID 的所有值，
-    排除当前活动自身。
+    v6.7.51 新增，v6.7.52 修正：
+      · 只从 _ABNORMAL_SAFE_ACT_IDS 白名单里挑，不再从全部活动里挑
+      · 绝不挑被锁存的活动（否则会把健康活动污染成 202101）
+      · 排除当前活动自身
     """
     try:
         cands = []
-        for _v, _act in (VERSION_DEFAULT_ACT_ID or {}).items():
+        for _v, _act in _ABNORMAL_SAFE_ACT_IDS:
             if not _act:
                 continue
             if exclude_act and str(_act) == str(exclude_act):
@@ -622,17 +632,20 @@ def resolve_abnormal_act(version, real_act_id=""):
         if not app_settings.rush_abnormal_enabled_for(version):
             return None, ""
 
-        # 1) 手工指定
+        # 纯勾选语义（v6.7.52）：勾了 = 替换，没勾 = 完全不替换。
+        # 不加「健康活动自动跳过」之类的隐藏逻辑，用户勾了就照做。
+
+        # 1) 手工指定（最高优先级）
         manual = (app_settings.rush_abnormal_act_map() or {}).get(str(version or ""))
         if manual and str(manual) != str(real_act_id or ""):
             return str(manual), "手工指定"
 
-        # 2) 自动挑选
+        # 2) 自动挑选白名单里的健康 act_id 作为替补
         cands = _abnormal_act_candidates(exclude_act=real_act_id)
         if cands:
             _v, _a = cands[0]
             return _a, "自动挑选(来自%s)" % _v
-        return None, "无可用的替补 activity_id"
+        return None, "无可用的健康替补 activity_id"
     except Exception as e:
         return None, "解析异常: %s" % e
 
