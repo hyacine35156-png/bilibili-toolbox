@@ -447,8 +447,15 @@ def parse_stock_info(task_info, debug=False, _depth=0, _seen_ids=None):
         debug_log.append("未找到任何库存字段")
     return 0, 0, {}, "not_found", award_total_stock, award_daily_limit, debug_log
 
-def receive_reward(task_id, task_info, cookies_dict, csrf, session=None):
-    """领取奖励（session可选，复用预热连接）"""
+def receive_reward(task_id, task_info, cookies_dict, csrf, session=None, act_override=None):
+    """领取奖励（session可选，复用预热连接）。
+
+    v6.7.51 新增 act_override：
+      异常抢码模式下传入【替补 activity_id】，覆盖 task_info 里的真实 act_id。
+      背景：202101 是「账号 × activity_id」维度的服务端门禁，
+            业务层只按 task_id 定位任务，故换 activity_id 可绕过门禁且正常发奖。
+      None = 正常模式，沿用 task_info 里的 act_id。
+    """
     headers = {
         **HEADERS,
         "Referer": f"https://www.bilibili.com/blackboard/era/award-exchange.html?task_id={task_id}",
@@ -487,6 +494,12 @@ def receive_reward(task_id, task_info, cookies_dict, csrf, session=None):
                 _version = _t.get("version", "")
                 activity_id = VERSION_DEFAULT_ACT_ID.get(_version, "")
                 break
+
+    # v6.7.51 异常抢码模式：用替补 activity_id 覆盖真实 act_id
+    # 注意：只覆盖 activity_id / act_id 字段，task_id / task_name / reward_name
+    #       必须保持真实值，否则业务层会返回 202030「任务奖励类型错误」。
+    if act_override:
+        activity_id = str(act_override)
 
     # 提取活动名称
     for key in ["act_name", "activity_name", "ActivityName", "name"]:
@@ -564,6 +577,65 @@ def receive_reward(task_id, task_info, cookies_dict, csrf, session=None):
         return "failed", f"[{code}] {message}", None
     except Exception as e:
         return "failed", f"网络异常: {e}", None
+
+# ---------- v6.7.51 异常抢码模式：替补 activity_id ----------
+
+def _abnormal_act_candidates(exclude_act=""):
+    """返回可作为替补的 activity_id 候选列表（按优先级排序）。
+
+    v6.7.51 新增。依据 2026-11-22 实测：
+      · 业务层只按 task_id 定位任务，activity_id 仅用于通过服务端门禁
+      · 用非本活动的 activity_id 提交本活动任务，可正常领奖
+    候选来源 = tasks_config.VERSION_DEFAULT_ACT_ID 的所有值，
+    排除当前活动自身。
+    """
+    try:
+        cands = []
+        for _v, _act in (VERSION_DEFAULT_ACT_ID or {}).items():
+            if not _act:
+                continue
+            if exclude_act and str(_act) == str(exclude_act):
+                continue
+            cands.append((str(_v), str(_act)))
+        return cands
+    except Exception:
+        return []
+
+
+def resolve_abnormal_act(version, real_act_id=""):
+    """为指定版本解析异常抢码模式应使用的替补 activity_id。
+
+    v6.7.51 新增。
+
+    返回：
+      (override_act_id, note)
+        override_act_id = None  → 不启用异常模式（走正常逻辑）
+        override_act_id = "..." → 用该 activity_id 覆盖提交
+        note            = 说明文本，供日志显示
+
+    优先级：
+      1. app_settings.rush_abnormal_act_map[version] 里手工指定的
+      2. 从 VERSION_DEFAULT_ACT_ID 里自动挑第一个「非本活动」的
+    """
+    try:
+        import app_settings
+        if not app_settings.rush_abnormal_enabled_for(version):
+            return None, ""
+
+        # 1) 手工指定
+        manual = (app_settings.rush_abnormal_act_map() or {}).get(str(version or ""))
+        if manual and str(manual) != str(real_act_id or ""):
+            return str(manual), "手工指定"
+
+        # 2) 自动挑选
+        cands = _abnormal_act_candidates(exclude_act=real_act_id)
+        if cands:
+            _v, _a = cands[0]
+            return _a, "自动挑选(来自%s)" % _v
+        return None, "无可用的替补 activity_id"
+    except Exception as e:
+        return None, "解析异常: %s" % e
+
 
 # ---------- cookies ----------
 

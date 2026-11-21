@@ -11,7 +11,8 @@ from config import (COLORS, BASE_DIR, LOG_DIR,
 from tasks_config import ALL_TASKS, VERSION_DEFAULT_ACT_ID, get_manual_task
 from storage import atomic_write_json
 from bili_api import (check_all_tasks_finished, cookies_from_account, get_mission_info,
-                      parse_stock_info, receive_reward, verify_login)
+                      parse_stock_info, receive_reward, verify_login,
+                      resolve_abnormal_act)
 from widgets import (DarkButton, DarkEntry, ToolTip, RoundEntry,
                      RoundCombobox)
 import rush_stats
@@ -3254,9 +3255,21 @@ class RushRewardFrame(NewModeMixin, ScheduledMixin, ManualTaskMixin, tk.Frame):
 
         # ---- 3) 发领取请求 ----
         _log("[3/4] 发送领取请求...")
+        # v6.7.51 异常抢码模式：对启用的版本，用替补 activity_id 提交
+        _act_override = None
+        try:
+            _real_act = (info or {}).get("act_id", "")
+            _act_override, _act_note = resolve_abnormal_act(
+                task.get("version", ""), _real_act)
+            if _act_override:
+                _log("  ⚠ 异常抢码模式：activity_id %s → %s（%s）"
+                     % (_real_act, _act_override, _act_note))
+        except Exception:
+            _act_override = None
         t0 = time.time()
         try:
-            status, result, data = receive_reward(tid, info, cookies, csrf)
+            status, result, data = receive_reward(
+                tid, info, cookies, csrf, act_override=_act_override)
         except Exception as e:
             _log("  [X] 请求异常: %s" % e)
             _log("=" * 52)
@@ -3843,8 +3856,20 @@ class RushRewardFrame(NewModeMixin, ScheduledMixin, ManualTaskMixin, tk.Frame):
             if act_id:
                 self.log(f"  ✓ act_id: {act_id}")
         # 直接尝试领取，不先判断状态（避免状态判断错误导致无法领取）
+        # v6.7.51 异常抢码模式：对启用的版本，用替补 activity_id 提交
+        _act_override = None
+        try:
+            _real_act = (info or {}).get("act_id", "")
+            _act_override, _act_note = resolve_abnormal_act(
+                task.get("version", ""), _real_act)
+            if _act_override:
+                self.log(f"  ⚠ 异常抢码模式：activity_id {_real_act} → {_act_override}"
+                         f"（{_act_note}）")
+        except Exception:
+            _act_override = None
         _t0 = time.time()
-        status, result, data = receive_reward(task["task_id"], info, cookies, csrf)
+        status, result, data = receive_reward(
+            task["task_id"], info, cookies, csrf, act_override=_act_override)
         _latency_ms = (time.time() - _t0) * 1000
 
         # O4: 结构化记录
@@ -5442,8 +5467,28 @@ class RushRewardFrame(NewModeMixin, ScheduledMixin, ManualTaskMixin, tk.Frame):
         """
         cookies = cookies_from_account(account)
         csrf = account["bili_jct"]
+
+        # v6.7.51 异常抢码模式：对启用的版本，用替补 activity_id 提交领取。
+        # 依据：202101 是「账号 × activity_id」门禁，业务层只按 task_id 定位任务。
+        _act_override = None
+        try:
+            _real_act = (task_info or {}).get("act_id", "")
+            _act_override, _act_note = resolve_abnormal_act(
+                task.get("version", ""), _real_act)
+            # 只在每次抢码里提示一次，避免重试刷屏
+            if _act_override and isinstance(stop_flag, dict):
+                _k = "_abn_logged_%s" % task.get("version", "")
+                if not stop_flag.get(_k):
+                    stop_flag[_k] = True
+                    self.nm_log(f"  ⚠ 异常抢码模式：activity_id {_real_act}"
+                                f" → {_act_override}（{_act_note}）")
+        except Exception:
+            _act_override = None
+
         _t0 = time.time()
-        status, result, data = receive_reward(task["task_id"], task_info, cookies, csrf, session)
+        status, result, data = receive_reward(
+            task["task_id"], task_info, cookies, csrf, session,
+            act_override=_act_override)
         _latency_ms = (time.time() - _t0) * 1000
 
         # O4: 结构化记录每次领取结果，供后续统计成功率/失败码分布
@@ -5645,7 +5690,20 @@ class RushRewardFrame(NewModeMixin, ScheduledMixin, ManualTaskMixin, tk.Frame):
 
                 if can_receive:
                     self.log(f"★ 发现可领取！库存={day_stock}，正在领取...")
-                    status, result, data = receive_reward(task["task_id"], info, cookies, csrf)
+                    # v6.7.51 异常抢码模式：对启用的版本，用替补 activity_id 提交
+                    _act_override = None
+                    try:
+                        _real_act = (info or {}).get("act_id", "")
+                        _act_override, _act_note = resolve_abnormal_act(
+                            task.get("version", ""), _real_act)
+                        if _act_override:
+                            self.log(f"  ⚠ 异常抢码模式：activity_id {_real_act}"
+                                     f" → {_act_override}（{_act_note}）")
+                    except Exception:
+                        _act_override = None
+                    status, result, data = receive_reward(
+                        task["task_id"], info, cookies, csrf,
+                        act_override=_act_override)
                     if status in ("success", "already"):
                         self.log(f"🎉 领取成功：[{task['period']}][{task['type']}]{task['name']} -> {task['award']}")
                         self.log(f"  💡 提示: 兑换码请在「兑换码」页面点击「从领取记录导入」获取")

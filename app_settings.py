@@ -26,12 +26,24 @@ DEFAULTS = {
     "rush_new_mode_first": False,
     # 新模式是否显示仪表盘/查询中心按钮（v6.7.14）
     "rush_new_mode_show_tools": True,
-    # v6.7.50：异常抢码模式（绕过 -351 风控）
-    #   关闭(False) = 正常模式，请求带 buvid3 设备指纹
-    #   开启(True)  = 异常模式，请求【不带】buvid3
-    # 背景：实测发现 SESSDATA + buvid3 同时出现会触发 -351
-    #       「受到神秘力量干扰」。移除 buvid3 后领奖恢复正常。
+    # v6.7.51：异常抢码模式（替换 activity_id 绕过 202101）
+    #   关闭(False) = 正常模式，用任务自身的 activity_id 提交领取
+    #   开启(True)  = 异常模式，对 rush_abnormal_versions 里列出的版本，
+    #                 改用【替补 activity_id】提交领取请求
+    #
+    # 背景（2026-11-22 实测确认，非推测）：
+    #   · 202101 是「账号 × activity_id」维度的服务端门禁锁存，不是账号被封
+    #   · 业务层只按 task_id 定位任务，activity_id 仅用于过门禁
+    #   · 用其他活动的 activity_id 提交鸣潮3.8 的 task_id → code=0 领奖成功
+    #   · 奖励正确记在鸣潮3.8 名下（business_type 仍是 6ERAvwloghvuu300）
+    #   · 对照：换 act_id 但任务未完时返回 202032；假 act_id 返回 202030
     "rush_abnormal_mode": False,
+    # 启用异常模式的版本列表，例如 ["鸣潮3.8"]
+    #   空列表 = 所有版本都启用（不推荐）
+    "rush_abnormal_versions": [],
+    # 版本 -> 指定替补 activity_id，例如 {"鸣潮3.8": "1ERAzwloghv32n00"}
+    #   留空则由程序自动从其他活动的 activity_id 里挑一个
+    "rush_abnormal_act_map": {},
 }
 
 
@@ -118,23 +130,68 @@ def rush_new_mode_show_tools():
 
 
 def rush_abnormal_mode():
-    """是否启用【异常抢码模式】（v6.7.50 新增）。
+    """是否启用【异常抢码模式】（v6.7.51 改版）。
 
     返回值：
-      True  = 异常模式 —— 请求不携带 buvid3/buvid4（绕过 -351 风控）
-      False = 正常模式 —— 请求携带 buvid3/buvid4（B站默认行为）
+      True  = 异常模式 —— 对启用的版本，改用【替补 activity_id】提交领取
+      False = 正常模式 —— 用任务自身的 activity_id
 
-    背景说明：
-      2026-11 期间大量账号领奖返回：
-        {"code":-351,"message":"受到神秘力量干扰，请稍后再试！"}
-      经逐字段隔离测试确认：
-        · 只带 SESSDATA/bili_jct/DedeUserID  → code=0 正常
-        · 再加 buvid3                        → code=-351 风控
-        · 三轮 A/B 对照实验 100% 复现
-      原因推测：buvid3 是设备指纹，被 B站标记为「自动化工具」，
-                与登录态同时出现时服务端直接拒绝。
+    v6.7.50 的旧语义（请求不带 buvid3 绕过 -351）已废弃：
+    -351 与 202101 是两回事。
+
+    新语义依据（2026-11-22 实测确认）：
+      202101 是「账号 × activity_id」维度的服务端门禁锁存，
+      业务层只按 task_id 定位任务，activity_id 仅用于过门禁。
+      用别的活动的 activity_id 提交本活动的 task_id，
+      即可绕过门禁并正常发奖（奖励仍记在本活动名下）。
     """
     try:
         return bool(get_setting("rush_abnormal_mode"))
+    except Exception:
+        return False
+
+
+def rush_abnormal_versions():
+    """返回启用了异常抢码模式的版本名列表（v6.7.51 新增）。
+
+    例如 ["鸣潮3.8"]。空列表的含义见 rush_abnormal_enabled_for()。
+    """
+    try:
+        v = get_setting("rush_abnormal_versions") or []
+        if isinstance(v, str):
+            v = [v]
+        return [str(x) for x in v if str(x).strip()]
+    except Exception:
+        return []
+
+
+def rush_abnormal_act_map():
+    """返回「版本 -> 指定替补 activity_id」映射（v6.7.51 新增）。"""
+    try:
+        m = get_setting("rush_abnormal_act_map") or {}
+        return dict(m) if isinstance(m, dict) else {}
+    except Exception:
+        return {}
+
+
+def rush_abnormal_enabled_for(version):
+    """判断指定版本是否启用异常抢码模式（v6.7.51 新增）。
+
+    规则：
+      · 总开关关闭      → False
+      · version 为空    → False（无法判断版本，走正常逻辑）
+      · 版本列表为空    → True（总开关开着但未勾选具体版本，视为全部启用）
+      · 版本在列表中    → True
+      · 否则            → False
+    """
+    try:
+        if not rush_abnormal_mode():
+            return False
+        if not version:
+            return False
+        vers = rush_abnormal_versions()
+        if not vers:
+            return True
+        return str(version) in vers
     except Exception:
         return False

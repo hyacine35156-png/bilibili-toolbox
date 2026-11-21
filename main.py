@@ -1139,10 +1139,11 @@ class DanmakuApp:
             activeforeground=COLORS["text_primary"],
             font=("微软雅黑", 11), anchor="w").pack(anchor=tk.W, pady=(1, 1))
 
-        # ---- 全局设置项4：异常抢码模式（v6.7.50 新增）----
-        # 背景：2026-11 实测发现 SESSDATA + buvid3 同时出现会触发
-        #       -351「受到神秘力量干扰」。开启此项后请求不带 buvid3，
-        #       可绕过设备指纹风控。关闭则为 B站默认行为。
+        # ---- 全局设置项4：异常抢码模式（v6.7.51 改版）----
+        # 原理：202101 是「账号 × activity_id」维度的服务端门禁，
+        #       业务层只按 task_id 定位任务。开启后对勾选的版本，
+        #       改用【替补 activity_id】提交领取，可绕过 202101 并正常发奖。
+        #       （奖励仍记在原活动名下，task_id 保持真实值）
         try:
             _abn = _appset.rush_abnormal_mode()
         except Exception:
@@ -1152,7 +1153,7 @@ class DanmakuApp:
         _abn_row.pack(anchor=tk.W, fill=tk.X, pady=(1, 1))
         tk.Checkbutton(
             _abn_row,
-            text="异常抢码模式（绕过 -351 设备指纹风控，领奖失败时开启）",
+            text="异常抢码模式（替换 activity_id 绕过 202101 领奖异常，领奖失败时开启）",
             variable=self.rush_abnormal_var,
             command=self.on_toggle_rush_abnormal,
             bg=COLORS["bg_card"], fg=COLORS["text_primary"],
@@ -1164,18 +1165,52 @@ class DanmakuApp:
             from widgets import ToolTip
             ToolTip(_abn_row,
                     "【什么时候开】\n"
-                    "领奖返回 -351「受到神秘力量干扰」时开启。\n\n"
+                    "某个版本的领奖一直返回 202101「当前账号行为异常」时开启。\n\n"
                     "【原理】\n"
-                    "buvid3 是设备指纹，被 B站标记为可疑设备后，\n"
-                    "与登录态同时出现会被拒绝。开启后请求不带 buvid3。\n\n"
-                    "【实测】\n"
-                    "· 只带 SESSDATA/bili_jct/DedeUserID → 正常\n"
-                    "· 再加 buvid3 → -351 风控（三轮 A/B 100% 复现）\n\n"
+                    "202101 是「账号 × activity_id」维度的服务端门禁。\n"
+                    "业务层只按 task_id 定位任务，activity_id 仅用于过门禁。\n"
+                    "开启后改用替补 activity_id 提交，即可正常领奖。\n"
+                    "奖励仍记在原活动名下，task_id/task_name 保持真实值不变。\n\n"
+                    "【实测依据 2026-11-22】\n"
+                    "· 鸣潮3.8 act_id → 202101（被拦）\n"
+                    "· 换成鸣潮3.7 act_id → code=0 领奖成功\n"
+                    "· 官方领取记录确认奖励到账（记在鸣潮3.8 名下）\n"
+                    "· 任务未完成时换 act_id 仍是 202032，不发奖\n\n"
                     "【注意】\n"
-                    "不影响登录、看播、弹幕、抢码功能。",
+                    "只对勾选的版本生效；未勾选任何版本时对所有版本生效。\n"
+                    "不影响登录、看播、弹幕功能。",
                     delay=200)
         except Exception:
             pass
+
+        # ---- 全局设置项4b：异常抢码模式适用的版本（v6.7.51 新增）----
+        _ver_row = tk.Frame(body4, bg=COLORS["bg_card"])
+        _ver_row.pack(anchor=tk.W, fill=tk.X, pady=(1, 1))
+        tk.Label(_ver_row, text="    适用版本：", bg=COLORS["bg_card"],
+                 fg=COLORS["text_secondary"], font=("微软雅黑", 10)).pack(side=tk.LEFT)
+        self.rush_abnormal_ver_vars = {}
+        try:
+            _enabled_vers = set(_appset.rush_abnormal_versions())
+        except Exception:
+            _enabled_vers = set()
+        try:
+            _all_vers = sorted(set(t.get("version", "") for t in ALL_TASKS
+                                   if t.get("version")))
+        except Exception:
+            _all_vers = []
+        for _v in _all_vers:
+            _vv = tk.BooleanVar(value=(_v in _enabled_vers))
+            self.rush_abnormal_ver_vars[_v] = _vv
+            tk.Checkbutton(
+                _ver_row, text=_v, variable=_vv,
+                command=self.on_toggle_rush_abnormal_versions,
+                bg=COLORS["bg_card"], fg=COLORS["text_primary"],
+                selectcolor=COLORS["bg_input"],
+                activebackground=COLORS["bg_card"],
+                activeforeground=COLORS["text_primary"],
+                font=("微软雅黑", 10), anchor="w").pack(side=tk.LEFT, padx=(0, 8))
+        tk.Label(_ver_row, text="（都不勾 = 全部版本生效）", bg=COLORS["bg_card"],
+                 fg=COLORS["text_muted"], font=("微软雅黑", 9)).pack(side=tk.LEFT)
 
         # 预留空白区（未来放更多全局设置）
         # v6.7.1: 改为 6px 细线提示，节省纵向空间；后续设置项直接加在此行之后
@@ -1547,10 +1582,10 @@ class DanmakuApp:
                 pass
 
     def on_toggle_rush_abnormal(self):
-        """全局设置：异常抢码模式开关（v6.7.50 新增）。
+        """全局设置：异常抢码模式开关（v6.7.51 改版）。
 
-        开启 = 请求不带 buvid3/buvid4，绕过 -351 设备指纹风控
-        关闭 = 正常模式，B站默认行为
+        开启 = 对勾选的版本，改用替补 activity_id 提交领取，绕过 202101
+        关闭 = 正常模式，用任务自身的 activity_id
         """
         try:
             import app_settings as _appset
@@ -1558,11 +1593,45 @@ class DanmakuApp:
             _appset.set_setting("rush_abnormal_mode", val)
             if val:
                 self.log("⚙ 已开启【异常抢码模式】")
-                self.log("   请求将不携带 buvid3/buvid4 设备指纹")
-                self.log("   适用于：领奖返回 -351「受到神秘力量干扰」")
+                self.log("   原理：202101 是「账号 × activity_id」门禁，")
+                self.log("         业务层只按 task_id 定位任务")
+                self.log("   行为：对勾选的版本，改用替补 activity_id 提交领取")
+                try:
+                    _vers = _appset.rush_abnormal_versions()
+                    if _vers:
+                        self.log("   适用版本：%s" % "、".join(_vers))
+                    else:
+                        self.log("   适用版本：全部（未勾选具体版本）")
+                except Exception:
+                    pass
+                self.log("   奖励仍记在原活动名下，task_id/task_name 不变")
             else:
                 self.log("⚙ 已关闭【异常抢码模式】，恢复正常模式")
-                self.log("   请求按 B站默认行为携带设备指纹")
+                self.log("   将用任务自身的 activity_id 提交领取")
+            self.log("   立即生效，无需重启")
+        except Exception as e:
+            try:
+                self.log("保存全局设置失败: %s" % e)
+            except Exception:
+                pass
+
+    def on_toggle_rush_abnormal_versions(self):
+        """全局设置：异常抢码模式适用的版本（v6.7.51 新增）。"""
+        try:
+            import app_settings as _appset
+            vers = []
+            for _v, _var in getattr(self, "rush_abnormal_ver_vars", {}).items():
+                try:
+                    if bool(_var.get()):
+                        vers.append(_v)
+                except Exception:
+                    pass
+            vers.sort()
+            _appset.set_setting("rush_abnormal_versions", vers)
+            if vers:
+                self.log("⚙ 异常抢码模式适用版本：%s" % "、".join(vers))
+            else:
+                self.log("⚙ 异常抢码模式适用版本：全部（未勾选具体版本）")
             self.log("   立即生效，无需重启")
         except Exception as e:
             try:
