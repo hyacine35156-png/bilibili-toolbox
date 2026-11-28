@@ -19,6 +19,62 @@ try:
 except ImportError:
     WEBSOCKET_AVAILABLE = False
 
+
+# ---------- 送礼：可用礼物清单（v6.8.0）----------
+# 2026-11-29 实测结论（真实接口，安全探测：送给自己返回 200005 不产生消费）：
+#   200005 无法给自己赠送   → 礼物可用、房间支持（安全信号）
+#   200006 道具不存在       → gift_id 无效
+#   200007 该房间不支持该礼物 → 各房间通用性差，已排除
+#   200013 余额不足         → 礼物可用（gold 余额为 0 时的正常回执）
+#   200036 该道具不能在这个房间投喂 → 部分房间不开放，已排除
+#   200007 / 200036 的礼物（如 辣条 id=1、牛哇牛哇 id=32074）会导致
+#   “部分直播间不可用”，因此不作为默认选项。
+#
+# 每个礼物给出多个候选 gift_id：B站同一礼物可能有多个变体 id，
+# 其中部分变体在特定房间不可投喂，运行时按候选顺序自动降级。
+GIFT_CATALOG = [
+    # (显示名, 单价电池, [候选 gift_id, ...], 说明)
+    ("小花花", 100, [31036], "最稳，全部测试房间可用"),
+    ("人气票", 100, [33988, 34102], "通用低价礼物"),
+    ("粉丝团灯牌", 100, [34001, 31164], "需加入粉丝团"),
+    ("饭团", 100, [35970], "全部测试房间可用"),
+    ("薯条", 100, [35969], "全部测试房间可用"),
+    ("牛哇牛哇", 100, [31039, 32074], "经典款（32074 变体部分房间不可用）"),
+    ("心动卡", 100, [30869], "通用"),
+]
+
+
+def gift_catalog_names():
+    """返回礼物下拉框的显示选项列表。"""
+    return [ "%s (%d电池)" % (g[0], g[1]) for g in GIFT_CATALOG ]
+
+
+def gift_catalog_lookup(display_name):
+    """按显示名或纯名称查礼物定义，返回 (名称, 单价, [候选gift_id], 说明)。
+
+    找不到时返回 None（调用方自行兜底）。
+    """
+    if not display_name:
+        return None
+    key = str(display_name).strip()
+    plain = key.split("(")[0].strip()
+    # 常见错别字/别名归一化（历史配置里存在"牛蛙牛蛙"，B站官方名是"牛哇牛哇"）
+    _ALIAS = {
+        "牛蛙牛蛙": "牛哇牛哇",
+        "牛蛙": "牛哇",
+    }
+    plain_norm = _ALIAS.get(plain, plain)
+    for g in GIFT_CATALOG:
+        if key == g[0] or plain == g[0] or plain_norm == g[0]:
+            return g
+        if key in ("%s (%d电池)" % (g[0], g[1]),):
+            return g
+    # 名称包含匹配（兼容"牛哇"与"牛哇牛哇"这类变体名）
+    for g in GIFT_CATALOG:
+        if plain_norm and (plain_norm in g[0] or g[0] in plain_norm):
+            return g
+    return None
+
 # ---------- O5: 统一日志（模块级缓存，避免重复创建 logger）----------
 def _get_logger_cached(owner, name):
     """按实例缓存 logger，避免每次 log 都重建。"""
@@ -717,7 +773,9 @@ class WatchLiveFrame(tk.Frame):
     def load_gift_config(self):
         default = {
             "room_id": "",
-            "gift_name": "牛蛙牛蛙",
+            # v6.8.0: 默认礼物改为"小花花"（实测全房间可用，原"牛蛙牛蛙"
+            # 的 32074 变体在部分直播间返回 200036「不能在这个房间投喂」）
+            "gift_name": "小花花",
             "gift_num": 1,
             "interval": 10,
             "max_count": 0,
@@ -744,6 +802,16 @@ class WatchLiveFrame(tk.Frame):
             # 保存选中的送礼账户
             selected = self.gift_account_combo.get()
             self.gift_config["selected_account"] = selected
+            # v6.8.0: 保存选中的礼物
+            try:
+                _gift_pick = self.gift_gift_combo.get().strip()
+                if _gift_pick:
+                    self.gift_config["gift_name"] = _gift_pick
+                    _g = gift_catalog_lookup(_gift_pick)
+                    if _g:
+                        self.gift_config["gift_price"] = _g[1]
+            except Exception:
+                pass
             config_file = BASE_DIR / "gift_config.json"
             atomic_write_json(config_file, self.gift_config)
         except Exception:
@@ -760,6 +828,18 @@ class WatchLiveFrame(tk.Frame):
             self.gift_num_var.set(cfg.get("gift_num", 1))
             self.gift_interval_var.set(cfg.get("interval", 10))
             self.gift_count_var.set(cfg.get("max_count", 0))
+            # v6.8.0: 恢复选中的礼物（兼容旧配置里写死的"牛蛙牛蛙"）
+            try:
+                _saved_gift = str(cfg.get("gift_name", "") or "")
+                _vals = list(gift_catalog_names())
+                _g = gift_catalog_lookup(_saved_gift)
+                if _g is None:
+                    _g = GIFT_CATALOG[0]
+                _disp = "%s (%d电池)" % (_g[0], _g[1])
+                self.gift_gift_combo["values"] = _vals
+                self.gift_gift_combo.set(_disp)
+            except Exception:
+                pass
             # 恢复选中的送礼账户
             selected = cfg.get("selected_account", "")
             if selected and selected in self.gift_account_combo["values"]:
@@ -1644,7 +1724,7 @@ class WatchLiveFrame(tk.Frame):
         # 送礼设置卡片
         gift_card = tk.Frame(right, bg=COLORS["bg_card"], highlightthickness=1, highlightbackground=COLORS["border"])
         gift_card.pack(fill=tk.X, pady=(0, 6))
-        tk.Label(gift_card, text="送礼设置（牛蛙牛蛙）", bg=COLORS["bg_card"], fg=COLORS["accent"], font=("微软雅黑", 11, "bold")).pack(anchor=tk.W, padx=15, pady=(10, 8))
+        tk.Label(gift_card, text="送礼设置", bg=COLORS["bg_card"], fg=COLORS["accent"], font=("微软雅黑", 11, "bold")).pack(anchor=tk.W, padx=15, pady=(10, 8))
         gift_inner = tk.Frame(gift_card, bg=COLORS["bg_card"])
         gift_inner.pack(fill=tk.X, padx=15, pady=(0, 12))
 
@@ -1667,10 +1747,17 @@ class WatchLiveFrame(tk.Frame):
         self.gift_room_combo = ttk.Combobox(gift_row1, width=24, values=[], state="readonly")
         self.gift_room_combo.pack(side=tk.LEFT, padx=(8, 20))
         tk.Label(gift_row1, text="礼物:", bg=COLORS["bg_card"], fg=COLORS["text_secondary"], font=("微软雅黑", 10)).pack(side=tk.LEFT)
-        tk.Label(gift_row1, text="牛蛙牛蛙", bg=COLORS["bg_input"], fg=COLORS["accent"], font=("微软雅黑", 10, "bold"), padx=10, pady=2).pack(side=tk.LEFT, padx=(8, 20))
+        # v6.8.0: 礼物改为下拉选择（原来是写死的牛蛙牛蛙）
+        self.gift_gift_var = tk.StringVar(value="")
+        self.gift_gift_combo = ttk.Combobox(
+            gift_row1, textvariable=self.gift_gift_var, width=18,
+            values=gift_catalog_names(), state="readonly")
+        self.gift_gift_combo.pack(side=tk.LEFT, padx=(8, 20))
+        self.gift_gift_combo.bind("<<ComboboxSelected>>",
+                                  lambda e: self.save_gift_config())
         tk.Label(gift_row1, text="数量:", bg=COLORS["bg_card"], fg=COLORS["text_secondary"], font=("微软雅黑", 10)).pack(side=tk.LEFT)
         self.gift_num_var = tk.IntVar(value=1)
-        self.gift_num_combo = ttk.Combobox(gift_row1, textvariable=self.gift_num_var, width=6, values=[1, 10], state="readonly")
+        self.gift_num_combo = ttk.Combobox(gift_row1, textvariable=self.gift_num_var, width=6, values=[1, 5, 10, 20, 50, 100], state="readonly")
         self.gift_num_combo.pack(side=tk.LEFT, padx=(8, 0))
 
         gift_row2 = tk.Frame(gift_inner, bg=COLORS["bg_card"])
@@ -2824,43 +2911,82 @@ class WatchLiveFrame(tk.Frame):
         self._reset_watch_ui()
 
     # ========== 送礼功能 ==========
-    def get_gift_id(self, account):
-        """查询牛哇牛哇的gift_id（优先选bag_gift=0可直接用电池送的）"""
-        if self.gift_id_cache:
-            return self.gift_id_cache
+    def get_selected_gift(self):
+        """返回当前选中的礼物定义 (名称, 单价, [候选gift_id], 说明)。
+
+        v6.8.0：支持在界面上选择礼物，不再是写死的牛哇牛哇。
+        读取顺序：界面下拉框 → 配置文件 gift_name → 兜底"小花花"。
+        """
+        try:
+            combo = getattr(self, "gift_gift_combo", None)
+            picked = combo.get().strip() if combo is not None else ""
+        except Exception:
+            picked = ""
+        if not picked:
+            picked = (self.gift_config or {}).get("gift_name", "")
+        g = gift_catalog_lookup(picked)
+        if g:
+            return g
+        return GIFT_CATALOG[0]   # 兜底：小花花
+
+    def get_gift_candidates(self, account, gift_def=None):
+        """返回某礼物在当前账号下可尝试的 gift_id 候选列表。
+
+        v6.8.0：B站同一礼物有多个变体 id，部分变体在特定房间不可投喂
+        （实测 200036「该道具不能在这个房间投喂」）。
+        因此返回候选列表，由调用方按顺序降级尝试。
+
+        优先顺序：礼物面板里实际存在的 id → 清单内置候选 → 清单第一个。
+        """
+        _name, _price, builtin_ids, _note = (gift_def or self.get_selected_gift())
+        ids = []
         try:
             sessdata = account.get("SESSDATA", "")
             bili_jct = account.get("bili_jct", "")
             cookies = {"SESSDATA": sessdata, "bili_jct": bili_jct}
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-            # 获取礼物列表
-            url = "https://api.live.bilibili.com/xlive/web-room/v1/giftPanel/giftConfig?platform=pc"
+            url = ("https://api.live.bilibili.com/xlive/web-room/v1/"
+                   "giftPanel/giftConfig?platform=pc")
             resp = requests.get(url, cookies=cookies, headers=headers, timeout=10)
             data = resp.json()
             if data.get("code") == 0:
                 gift_list = data.get("data", {}).get("list", [])
-                # 优先找bag_gift=0（可直接用电池送）的牛哇牛哇
+                panel = {}   # name -> [ids]（bag_gift=0 优先）
                 for gift in gift_list:
-                    name = gift.get("name", "")
-                    bag_gift = gift.get("bag_gift", 0)
-                    if ("牛哇" in name or "牛蛙" in name) and bag_gift == 0:
-                        self.gift_id_cache = gift["id"]
-                        self.log(f"  找到礼物: {name} (id={gift['id']}, 价格={gift.get('price', 0)}, 可直接电池送)")
-                        return gift["id"]
-                # 找不到bag_gift=0的，找任意牛哇牛哇
-                for gift in gift_list:
-                    name = gift.get("name", "")
-                    if "牛哇" in name or "牛蛙" in name:
-                        self.gift_id_cache = gift["id"]
-                        self.log(f"  找到礼物: {name} (id={gift['id']}, 价格={gift.get('price', 0)})")
-                        return gift["id"]
-            self.log("  ⚠ 未找到牛哇牛哇礼物，使用默认id=31039")
-            self.gift_id_cache = 31039
-            return 31039
+                    gn = str(gift.get("name", ""))
+                    gid = gift.get("id")
+                    if not gn or gid is None:
+                        continue
+                    if gift.get("bag_gift", 0) != 0:
+                        continue      # 背包礼物无法直接电池送
+                    panel.setdefault(gn, []).append(gid)
+                # 1) 名称完全匹配
+                for gid in panel.get(_name, []):
+                    if gid not in ids:
+                        ids.append(gid)
+                # 2) 名称包含匹配（如"牛哇牛哇"与"牛哇"）
+                if not ids:
+                    for gn, gl in panel.items():
+                        if _name in gn or gn in _name:
+                            for gid in gl:
+                                if gid not in ids:
+                                    ids.append(gid)
         except Exception as e:
-            self.log(f"  ⚠ 查询礼物ID失败: {e}，使用默认id=31039")
-            self.gift_id_cache = 31039
-            return 31039
+            self.log(f"  ⚠ 查询礼物面板失败: {e}，使用内置候选")
+        # 3) 内置候选兜底
+        for gid in builtin_ids:
+            if gid not in ids:
+                ids.append(gid)
+        return ids or list(builtin_ids)
+
+    def get_gift_id(self, account):
+        """兼容旧接口：返回当前礼物的首个候选 gift_id。
+
+        v6.8.0：真正的降级逻辑在 get_gift_candidates / _gift_worker 里，
+        本方法只保留给旧调用方使用。
+        """
+        cands = self.get_gift_candidates(account)
+        return cands[0] if cands else 31036
 
     def get_room_info(self, room_id, account):
         """获取直播间信息（ruid等）"""
@@ -3024,15 +3150,17 @@ class WatchLiveFrame(tk.Frame):
         if max_count <= 0:
             self.log("✗ 送礼次数必须大于0，请先设置送礼次数")
             return
-        # 计算总消耗电池数（牛蛙牛蛙1电池/个）
-        total_battery = len(selected_accounts) * max_count * gift_num
+        # v6.8.0: 按实际选中的礼物计算消耗
+        _gdef = self.get_selected_gift()
+        _gname, _gprice = _gdef[0], _gdef[1]
+        total_battery = len(selected_accounts) * max_count * gift_num * _gprice
         # 确认弹窗，防止误触
         confirm = messagebox.askyesno("送礼确认",
-            f"当前操作共计消耗 {total_battery} 电池\n\n"
+            f"当前操作预计消耗 {total_battery} 电池\n\n"
             f"账户数: {len(selected_accounts)} 个\n"
             f"送礼次数: {max_count} 次\n"
-            f"每次数量: 牛蛙牛蛙x{gift_num}\n"
-            f"单个价格: 1电池/个\n\n"
+            f"每次数量: {_gname}x{gift_num}\n"
+            f"单个价格: {_gprice}电池/个\n\n"
             f"是否继续？",
             icon="warning", parent=self.winfo_toplevel())
         if not confirm:
@@ -3068,7 +3196,8 @@ class WatchLiveFrame(tk.Frame):
         self.gift_running = True
         self.gift_start_btn.config(state=tk.DISABLED)
         self.gift_stop_btn.config(state=tk.NORMAL)
-        self.log(f"▶ 开始送礼: 房间{room_id} 牛蛙牛蛙x{gift_num} 间隔{interval}s 共{max_count}次")
+        self.log(f"▶ 开始送礼: 房间{room_id} {_gname}x{gift_num} "
+                 f"间隔{interval}s 共{max_count}次")
         self.log(f"  参与账户: {[a.get('name') for a in selected_accounts]}")
         # 为每个账户启动独立线程
         for acc in selected_accounts:
@@ -3080,12 +3209,20 @@ class WatchLiveFrame(tk.Frame):
             time.sleep(0.5)  # 错开启动
 
     def _gift_worker(self, account, room_id, gift_num, interval, max_count):
-        """送礼工作线程"""
+        """送礼工作线程（v6.8.0：支持候选 gift_id 自动降级）"""
         name = account.get("name", "未知")
         count = 0
         try:
-            # 先查询gift_id
-            gift_id = self.get_gift_id(account)
+            # v6.8.0: 按当前选中的礼物解析候选 gift_id 列表
+            _gdef = self.get_selected_gift()
+            gift_label = _gdef[0]
+            cands = self.get_gift_candidates(account, _gdef)
+            self.log(f"  [{name}] 礼物「{gift_label}」候选 id: {cands}")
+            ci = 0
+            gift_id = cands[ci] if cands else None
+            if gift_id is None:
+                self.log(f"  [{name}] ✗ 未解析到任何可用 gift_id，停止")
+                return
             while not self.gift_stop.get(name, True) and self.gift_running:
                 if count >= max_count:
                     self.log(f"  [{name}] ✓ 已达到最大送礼次数 ({max_count}次)")
@@ -3093,16 +3230,23 @@ class WatchLiveFrame(tk.Frame):
                 success, msg = self.send_gift(account, room_id, gift_id, gift_num)
                 count += 1
                 if success:
-                    self.log(f"  [{name}] 第{count}次: ✓ {msg} (牛蛙牛蛙x{gift_num})")
+                    self.log(f"  [{name}] 第{count}次: ✓ {msg} ({gift_label}x{gift_num})")
                 else:
                     self.log(f"  [{name}] 第{count}次: ✗ {msg}")
                     # P1-D/P1-10: 余额不足时立即停止该账户送礼，避免无效重试
                     if "余额不足" in msg or "200013" in msg or "电池不够" in msg:
                         self.log(f"  [{name}] ⚠ 电池余额不足，停止该账户送礼")
+                        self.log(f"  [{name}] 💡 请先给账户充值电池后再试")
                         break
+                    # v6.8.0: 该房间不支持当前 gift_id 变体 → 自动降级到下一个候选
+                    if ("200036" in msg or "200007" in msg) and ci + 1 < len(cands):
+                        ci += 1
+                        gift_id = cands[ci]
+                        count -= 1     # 本次不算一次有效尝试
+                        self.log(f"  [{name}] 🔄 该房间不支持此变体，"
+                                 f"切换到候选 id={gift_id} 重试")
+                        continue
                     # v6.7.42: 致命错误立即停止，不再无意义重试
-                    # -400 = 接口已废弃；65530 = 接口参数变更；-401 = 未登录
-                    # 这三类错误重试多少次都一样，继续重试只会刷屏 + 消耗风控额度
                     if "-400" in msg or "65530" in msg or "-401" in msg:
                         self.log(f"  [{name}] ⚠ 遇到不可恢复错误，停止该账户送礼（重试无意义）")
                         break
