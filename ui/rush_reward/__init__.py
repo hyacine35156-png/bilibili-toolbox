@@ -5440,7 +5440,7 @@ class RushRewardFrame(NewModeMixin, ScheduledMixin, ManualTaskMixin, tk.Frame):
         elif "崩坏" in version or "星穹" in version:
             act_name = "崩坏星穹铁道4.5版本创作激励计划"
         elif "绝区零" in version:
-            act_name = "绝区零3.3版本创作激励计划"
+            act_name = "绝区零3.4版本创作激励计划"
         else:
             act_name = "鸣潮3.7版本创作激励计划"
         # 手动任务（即使被归入 鸣潮3.7 这类官方版本）优先用任务自带的 act_id/act_name，
